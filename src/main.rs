@@ -3,6 +3,8 @@ use anyhow::{Context, anyhow, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 use std::io::Write;
 
+use locked_tripwire as _; // remove warning about unused dependency
+
 #[derive(Parser)]
 #[clap(author, version, about, long_about = None)]
 struct Args {
