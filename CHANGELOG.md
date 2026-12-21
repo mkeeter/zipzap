@@ -1,4 +1,4 @@
-# 0.1.1 (unpublished)
+# 0.1.1
 - Fix incorrect argument order in `fish/conf.d/z.fish`
 - Don't double-quote paths in `zipzap install` messages
 
