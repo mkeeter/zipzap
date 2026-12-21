@@ -22,6 +22,13 @@ enum Command {
         /// Path to add
         path: camino::Utf8PathBuf,
     },
+    /// Pins a specific path to a name
+    Pin {
+        /// Name to match for lookups
+        name: String,
+        /// Path to add
+        path: camino::Utf8PathBuf,
+    },
     /// Finds a pattern, printing the match if present or returning an error
     Find {
         #[clap(allow_hyphen_values = true)]
@@ -103,6 +110,13 @@ fn inner(args: &Args) -> anyhow::Result<()> {
         )",
         (), // empty list of parameters.
     )?;
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS pinned (
+            name  TEXT PRIMARY KEY,
+            path  TEXT
+        )",
+        (), // empty list of parameters.
+    )?;
 
     let now: i64 = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
@@ -141,6 +155,23 @@ fn inner(args: &Args) -> anyhow::Result<()> {
             if total >= 9000.0 {
                 conn.execute("UPDATE zipzap SET rank = rank * 0.99;", [])?;
             }
+        }
+        Command::Pin { name, path } => {
+            // Convert to an absolute path
+            let path = path
+                .canonicalize_utf8()
+                .with_context(|| format!("could not find '{path}'"))?;
+            conn.execute(
+                "
+                INSERT INTO pinned (name, path) VALUES (:name, :path)
+                ON CONFLICT(name)
+                DO UPDATE SET path = excluded.path;
+                ",
+                rusqlite::named_params! {
+                    ":name": name,
+                    ":path": path.as_str().to_lowercase(),
+                },
+            )?;
         }
         Command::Db {
             cmd: DbCommand::Import,
@@ -194,23 +225,47 @@ fn inner(args: &Args) -> anyhow::Result<()> {
             if pattern.is_empty() {
                 return Ok(());
             }
-            // Build a wildcard pattern
-            let mut pat = String::new();
-            for p in pattern {
+
+            // If there's a single pattern, check for pinning
+            let pinned: Option<String> = if pattern.len() == 1 {
+                match conn.query_one(
+                    "
+                    SELECT path FROM pinned WHERE name = ?
+                    LIMIT 1
+                    ",
+                    rusqlite::params![pattern[0]],
+                    |r| r.get(0),
+                ) {
+                    Ok(s) => Some(s),
+                    Err(rusqlite::Error::QueryReturnedNoRows) => None,
+                    Err(e) => return Err(e.into()),
+                }
+            } else {
+                None
+            };
+
+            let path = if let Some(pinned) = pinned {
+                pinned
+            } else {
+                // Build a wildcard pattern
+                let mut pat = String::new();
+                for p in pattern {
+                    pat += "%";
+                    pat += &p.to_lowercase();
+                }
                 pat += "%";
-                pat += &p.to_lowercase();
-            }
-            pat += "%";
-            // Find the best match by "frecency"
-            let path: String = conn.query_one(
-                "
-                SELECT path FROM zipzap WHERE path like ?
-                ORDER BY rank * (3.75/((0.0001 * (? - time) + 1) + 0.25)) DESC
-                LIMIT 1
-                ",
-                rusqlite::params![pat, now],
-                |r| r.get(0),
-            )?;
+                // Find the best match by "frecency"
+                conn.query_one(
+                    "
+                    SELECT path FROM zipzap WHERE path like ?
+                    ORDER BY rank * (3.75/((0.0001 * (? - time) + 1) + 0.25))
+                    DESC
+                    LIMIT 1
+                    ",
+                    rusqlite::params![pat, now],
+                    |r| r.get(0),
+                )?
+            };
             println!("{path}");
         }
         Command::Install { shell } => {
